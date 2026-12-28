@@ -95,10 +95,10 @@ class SUPFile:
         return BDVideo.FPS.from_pcsfps(pcs.fps)
 
 
-    def get_video_format(self) -> BDVideo.VideoFormat:
+    def get_video_format(self) -> Union[BDVideo.VideoFormat, BDVideo.CustomVideoFormat]:
         pcs = next(self.gen_segments())
         assert isinstance(pcs, PCS)
-        return BDVideo.VideoFormat((pcs.width, pcs.height))
+        return BDVideo.parse_video_format((pcs.width, pcs.height))
 
 
     def gen_displaysets(self) -> Generator[DisplaySet, None, None]:
@@ -117,7 +117,7 @@ class SUPFile:
         yield from __class__._gen_group(self.gen_displaysets(), condition, Epoch)
 
 
-    def check_infos(self) -> tuple[BDVideo.VideoFormat, BDVideo.FPS]:
+    def check_infos(self) -> tuple[Union[BDVideo.VideoFormat, BDVideo.CustomVideoFormat], BDVideo.FPS]:
         """
         Verify FPS and Video Format consistancy across the entire file.
         """
@@ -132,7 +132,7 @@ class SUPFile:
             assert height == ds.pcs.height, "Height is not constant."
             assert fps == ds.pcs.fps, "FPS is not constant."
 
-        return BDVideo.VideoFormat((width, height)), BDVideo.FPS.from_pcsfps(fps)
+        return BDVideo.parse_video_format((width, height)), BDVideo.FPS.from_pcsfps(fps)
 
 
     def segments(self) -> list[Type[PGSegment]]:
@@ -493,16 +493,19 @@ class BDNXML:
         return len(self.events)
 
     @property
-    def format(self) -> BDVideo.VideoFormat:
+    def format(self) -> Union[BDVideo.VideoFormat, BDVideo.CustomVideoFormat]:
         return self._format
 
-    def _set_format(self, nf: Union[str, tuple[int, int], int, BDVideo.VideoFormat]) -> None:
-        if type(nf) is tuple or type(nf) is BDVideo.VideoFormat:
-            self._format = BDVideo.VideoFormat(nf)
-        elif type(nf) is str:
+    def _set_format(self, nf: Union[str, tuple[int, int], int, BDVideo.VideoFormat, BDVideo.CustomVideoFormat]) -> None:
+        if isinstance(nf, (BDVideo.VideoFormat, BDVideo.CustomVideoFormat)):
+            self._format = nf
+        elif isinstance(nf, tuple):
+            self._format = BDVideo.parse_video_format(nf)
+        elif isinstance(nf, str):
             # First try to parse WIDTHxHEIGHT format string
             try:
-                self._format = BDVideo.VideoFormat(tuple(map(int, nf.split("x", 1))))
+                w_str, h_str = nf.lower().split("x", 1)
+                self._format = BDVideo.parse_video_format((int(w_str), int(h_str)))
             except ValueError:
                 # reversed to alleviate the potential illegal entries key overwrites
                 dc = {vf.value[1]: vf.value[0] for vf in reversed(BDVideo.VideoFormat)}
@@ -515,13 +518,19 @@ class BDNXML:
                     try:
                         nf_rs = int(nf)
                     except ValueError:
-                        raise TypeError("Don't know how to parse format string.")
-                self._format = BDVideo.VideoFormat((dc[nf_rs], nf_rs))
+                        raise TypeError(f"Don't know how to parse format string: {nf}")
+                if nf_rs == 2160:
+                    self._format = BDVideo.parse_video_format((3840, 2160))
+                elif nf_rs in dc:
+                    self._format = BDVideo.parse_video_format((dc[nf_rs], nf_rs))
+                else:
+                    raise TypeError(f"Unsupported height format string: {nf}")
         valid_fmt, valid_fps = BDVideo.check_format_fps(self._format, self.fps)
         str_fps = int(self._fps) if float(self._fps).is_integer() else round(float(self._fps), 3)
-        if not valid_fmt:
-            logger.error(f"Non standard VideoFormat-FPS combination for Blu-ray ({self._format.value[1]}@{str_fps})!")
-            logger.warning(f"Expected one of these framerates: {valid_fps} for format {'x'.join(map(str, self._format.value))}.")
+        if isinstance(self._format, BDVideo.CustomVideoFormat):
+            logger.info(f"Using custom video canvas {'x'.join(map(str, self._format.value))}@{str_fps}.")
+        elif not valid_fmt:
+            logger.warning(f"Non standard VideoFormat-FPS combination for Blu-ray ({self._format.value[1]}@{str_fps}); expected {valid_fps}.")
         elif self._format == BDVideo.VideoFormat.HD1080:
             if self._fps > BDVideo.FPS.NTSCp:
                 logger.warning(f"UHD BD VideoFormat-FPS combination: 1080p@{str_fps} only exists with a HEVC video stream.")

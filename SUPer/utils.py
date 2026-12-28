@@ -327,9 +327,42 @@ class BDVideo:
         @classmethod
         def from_height(cls, height: int) -> 'BDVideo.VideoFormat':
             for fmt in cls:
-                if fmt[1] == height:
-                    return cls(*fmt)
+                if fmt.value[1] == height:
+                    return fmt
             raise ValueError(f"Unknown video format with height '{height}'.")
+
+    class CustomVideoFormat:
+        def __init__(self, dims: tuple[int, int]) -> None:
+            w, h = int(dims[0]), int(dims[1])
+            if not (32 <= w <= 4096 and 32 <= h <= 4096):
+                raise ValueError(f"Video dimensions out of valid PGS range: {w}x{h}.")
+            self._value = (w, h)
+
+        @property
+        def value(self) -> tuple[int, int]:
+            return self._value
+
+        @property
+        def area(self) -> int:
+            return self._value[0] * self._value[1]
+
+        def __eq__(self, other: object) -> bool:
+            if isinstance(other, (BDVideo.VideoFormat, BDVideo.CustomVideoFormat)):
+                return self.value == other.value
+            if isinstance(other, tuple):
+                return self.value == other
+            return False
+
+        def __repr__(self) -> str:
+            return f"<CustomVideoFormat {self._value[0]}x{self._value[1]}>"
+
+    @classmethod
+    def parse_video_format(cls, dims: tuple[int, int]) -> Union['BDVideo.VideoFormat', 'BDVideo.CustomVideoFormat']:
+        dims = (int(dims[0]), int(dims[1]))
+        for vf in cls.VideoFormat:
+            if vf.value == dims:
+                return vf
+        return cls.CustomVideoFormat(dims)
 
     class PCSFPS(IntEnum):
         FILM_NTSC_P = 0x10
@@ -351,13 +384,15 @@ class BDVideo:
                     break
             assert self.format is not None
         else:
-            self.format = __class__.VideoFormat((width, height))
+            self.format = __class__.parse_video_format((width, height))
 
     @classmethod
-    def check_format_fps(cls, _format: 'BDVideo.VideoFormat', fps: Union[float, 'BDVideo.FPS', Fraction]) -> bool:
+    def check_format_fps(cls, _format: Union['BDVideo.VideoFormat', 'BDVideo.CustomVideoFormat'], fps: Union[float, 'BDVideo.FPS', Fraction]) -> tuple[bool, list]:
         valid = True
         fps = cls.FPS(fps)
         expected = [_fps for _fps in cls.FPS]
+        if isinstance(_format, cls.CustomVideoFormat):
+            return True, list(map(lambda x: round((float if x.value.denominator == 1001 else int)(x), 3), expected))
         if _format == cls.VideoFormat.HD720:
             expected = [cls.FPS.FILM_NTSC, cls.FPS.FILM, cls.FPS.PALi, cls.FPS.NTSCi]
             valid &= fps in expected

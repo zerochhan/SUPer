@@ -92,6 +92,32 @@ class Quantizer:
         cls._opts[cls.Libs.PIL_KM] = ('Pillow', '(average, turbo)')
 
     @classmethod
+    def _fix_piliq_ctypes(cls) -> None:
+        try:
+            import ctypes
+            from piliq import _LIQWrapper
+            lib = getattr(_LIQWrapper, '_lib', None)
+            if lib is not None:
+                liq_attr_p = ctypes.POINTER(ctypes.c_void_p)
+                liq_img_p = ctypes.POINTER(ctypes.c_void_p)
+                liq_res_p = ctypes.POINTER(ctypes.c_void_p)
+                lib.liq_set_max_colors.argtypes = (liq_attr_p, ctypes.c_int)
+                lib.liq_get_max_colors.argtypes = (liq_attr_p,)
+                lib.liq_set_speed.argtypes = (liq_attr_p, ctypes.c_int)
+                lib.liq_get_speed.argtypes = (liq_attr_p,)
+                lib.liq_set_quality.argtypes = (liq_attr_p, ctypes.c_int, ctypes.c_int)
+                lib.liq_get_max_quality.argtypes = (liq_attr_p,)
+                lib.liq_image_create_rgba.argtypes = (liq_attr_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_double)
+                lib.liq_image_quantize.argtypes = (liq_img_p, liq_attr_p, ctypes.POINTER(ctypes.c_void_p))
+                lib.liq_get_palette.argtypes = (ctypes.c_void_p,)
+                lib.liq_set_dithering_level.argtypes = (ctypes.c_void_p, ctypes.c_float)
+                lib.liq_write_remapped_image.argtypes = (ctypes.c_void_p, liq_img_p, ctypes.c_void_p, ctypes.c_size_t)
+                lib.liq_image_destroy.argtypes = (liq_img_p,)
+                lib.liq_result_destroy.argtypes = (ctypes.c_void_p,)
+        except Exception as exc:
+            logger.debug(f"Could not apply ctypes argtypes fix to piliq: {exc}")
+
+    @classmethod
     def init_piliq(cls,
         qpath: Optional[Union[str, Path]] = None,
         quality: Optional[int] = 100,
@@ -99,16 +125,103 @@ class Quantizer:
         dither: Optional[int] = 100,
     ) -> bool:
         piliq = None
-        try:
-            piliq = PILIQ(qpath)
-        except (FileNotFoundError, AssertionError):
-            logger.debug(f"Failed to load advanced quantizer at '{qpath}'.")
-        if piliq is None and qpath is not None:
-            #Perform auto-look up, likely to fail but can still find libs
+        import ctypes.util as _ctypes_util
+        import os as _os
+        import shutil as _shutil
+        candidates = []
+        if qpath is not None and str(qpath).strip():
+            candidates.append(str(qpath).strip())
+        import sys as _sys
+        _file_parents = Path(__file__).resolve().parents
+        _local_roots: list[Path] = []
+        if _mp := getattr(_sys, "_MEIPASS", None):
+            _local_roots.append(Path(_mp))
+        if getattr(_sys, "frozen", False):
+            _local_roots.append(Path(_sys.executable).resolve().parent)
+        if len(_file_parents) > 3:
+            _local_roots.append(_file_parents[3])
+        if len(_file_parents) > 1:
+            _local_roots.append(_file_parents[1])
+
+        _bin_dirs: list[Path] = []
+        _seen_dirs: set[Path] = set()
+        for _root in _local_roots:
+            for _d in (_root / "bin", _root):
+                if _d not in _seen_dirs:
+                    _seen_dirs.add(_d)
+                    _bin_dirs.append(_d)
+
+        _search_path = _os.environ.get("PATH", "")
+        if _os.name == "posix":
+            _extra_bins = "/opt/homebrew/bin:/usr/local/bin"
+            _search_path = f"{_search_path}:{_extra_bins}" if _search_path else _extra_bins
+        if _os.name == "nt":
+            _nt_dll_dirs = list(_bin_dirs)
+            for _root in _local_roots:
+                _nt_dll_dirs.append(_root / "ass2bdnxml" / "builddir")
+            _nt_dll_dirs.append(Path(r"C:\msys64\ucrt64\bin"))
+            for _dll_dir in _nt_dll_dirs:
+                if _dll_dir.is_dir() and hasattr(_os, "add_dll_directory"):
+                    try:
+                        _os.add_dll_directory(str(_dll_dir))
+                    except OSError:
+                        pass
+        _lib_found = _ctypes_util.find_library("imagequant")
+        for _bin_dir in _bin_dirs:
+            candidates.extend([
+                str(_bin_dir / "libimagequant.so"),
+                str(_bin_dir / "libimagequant.dylib"),
+                str(_bin_dir / "libimagequant.dll"),
+                str(_bin_dir / "imagequant.dll"),
+            ])
+        candidates.extend([
+            # Linux
+            "/usr/lib/libimagequant.so",
+            "/usr/lib/libimagequant.so.0.4",
+            "/usr/lib/libimagequant.so.0",
+            "/usr/local/lib/libimagequant.so",
+            "/usr/lib/x86_64-linux-gnu/libimagequant.so.0",
+            "/usr/lib/aarch64-linux-gnu/libimagequant.so.0",
+            "/usr/lib64/libimagequant.so.0",
+            # macOS (Homebrew Apple Silicon & Intel)
+            "/opt/homebrew/lib/libimagequant.dylib",
+            "/opt/homebrew/lib/libimagequant.0.dylib",
+            "/usr/local/lib/libimagequant.dylib",
+            "/usr/local/lib/libimagequant.0.dylib",
+            # Windows / MSYS2 UCRT64
+            r"C:\msys64\ucrt64\bin\libimagequant.dll",
+            "imagequant.dll",
+            "libimagequant.dll",
+            # Dynamic system library discovery
+            _lib_found or "",
+            # External pngquant executable (cross-platform PATH lookup)
+            _shutil.which("pngquant", path=_search_path) or "",
+            "/usr/bin/pngquant",
+            "/opt/homebrew/bin/pngquant",
+            "/usr/local/bin/pngquant",
+        ])
+        for cand in candidates:
+            if not cand:
+                continue
+            cand_p = Path(cand)
+            if cand_p.is_absolute() and not cand_p.exists():
+                continue
+            if not cand_p.is_absolute() and not cand_p.exists():
+                # Allow ctypes to resolve bare DLL names via system PATH on Windows
+                if _os.name != "nt" or not cand.lower().endswith(".dll"):
+                    continue
+            try:
+                piliq = PILIQ(str(cand))
+                if piliq is not None and piliq.is_ready():
+                    break
+            except (FileNotFoundError, AssertionError, OSError):
+                piliq = None
+        if piliq is None:
             try:
                 piliq = PILIQ()
-            except:
+            except Exception:
                 logger.debug("Failed to load advanced quantizer with auto look-up.")
+        cls._fix_piliq_ctypes()
         cls._piliq = piliq
         success = False
         if piliq is not None and piliq.is_ready():
@@ -283,6 +396,9 @@ class Optimise:
 
         :return: bitmap, sequence of palette update to obtain the said input animation.
         """
+        max_colors_cap = kwargs.get('max_colors', 0)
+        if isinstance(max_colors_cap, int) and 8 <= max_colors_cap < colors:
+            colors = max_colors_cap
 
         if 1 == len(events):
             img, clut = Preprocess.quantize(events[0], colors, single_bitmap=True, **kwargs)

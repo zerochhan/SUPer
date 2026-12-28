@@ -81,7 +81,13 @@ class PGraphics:
                 data = bytearray(data)
 
         assert isinstance(data, (bytes, bytearray))
-        return Brule.decode(data, width, height, check_rle)
+        try:
+            bitmap = Brule.decode(data, width, height, check_rle)
+        except TypeError:
+            bitmap = Brule.decode(data)
+            if width is not None and height is not None:
+                assert bitmap.shape == (height, width), f"Decoded RLE shape {bitmap.shape} != expected ({height}, {width})."
+        return bitmap
 
     @classmethod
     def show(cls, l_ods: Union[ODS, list[ODS]],

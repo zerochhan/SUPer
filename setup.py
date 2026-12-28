@@ -18,7 +18,7 @@ You should have received a copy of the GNU General Public License
 along with SUPer.  If not, see <http://www.gnu.org/licenses/>.
 """
 
-from distutils.util import convert_path
+from pathlib import Path
 from typing import Any
 
 import sys
@@ -28,14 +28,18 @@ NAME = 'SUPer'
 
 #%% metadata plumbing
 meta: dict[str, Any] = {}
-with open(convert_path(f"{NAME}/__metadata__.py"), encoding='utf-8') as f:
+with open(Path(NAME) / "__metadata__.py", encoding='utf-8') as f:
     exec(f.read(), meta)
 
 with open('README.md', encoding='utf-8') as fh:
     long_description = fh.read()
 
 with open('requirements.txt', encoding='utf-8') as fh:
-    install_requires = fh.read()
+    install_requires = [
+        line.split('#', 1)[0].strip()
+        for line in fh
+        if line.split('#', 1)[0].strip() and not line.strip().startswith('#')
+    ]
 
 #%% Final setup
 def setup_pkg():
@@ -55,10 +59,10 @@ def setup_pkg():
         zip_safe=False,
         classifiers=[
             'Programming Language :: Python :: 3',
-            'License :: OSI Approved :: MIT License',
+            'License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)',
             'Operating System :: OS Independent',
         ],
-        python_requires='>=3.11',
+        python_requires='>=3.12,<3.15',
         install_requires=install_requires,
     )
 ####

@@ -5,10 +5,9 @@ pyopencl
 SSIM-PIL
 timecode
 siphash24
-psutil ; sys_platform == 'win32'
-scenaristream @ git+https://github.com/cubicibo/ScenariStream.git
-piliq @ git+https://github.com/cubicibo/piliq.git
-brule @ git+https://github.com/cubicibo/brule.git
+psutil
+scenaristream @ git+https://github.com/cubicibo/ScenariStream.git@ed60a11a714728e6e55913b8e9a376ac2fc50288
+piliq @ git+https://github.com/cubicibo/piliq.git@24c41d1cefc980415ef7aa0be90efa6de3c314c0
+brulegfx>=0.0.7,<1
 # The following dependencies are optional:
-guizero # Used by supergui.py
 tqdm    # Used to display conversion progress.
